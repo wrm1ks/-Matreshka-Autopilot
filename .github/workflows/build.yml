@@ -3,7 +3,7 @@ name: Build Matreshka Autopilot
 on:
   workflow_dispatch:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
 
 jobs:
   build:
@@ -72,6 +72,15 @@ jobs:
                   versionCode 1
                   versionName '0.1.0'
               }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
           }
           EOF
 
@@ -133,7 +142,7 @@ jobs:
                   }
 
                   val info = TextView(this).apply {
-                      text = "Версия 0.1.0\\nПлавающее меню — тестовая сборка"
+                      text = "Версия 0.1.0\nПлавающее меню — тестовая сборка"
                       textSize = 15f
                       gravity = Gravity.CENTER
                       setTextColor(0xFFB8C0D4.toInt())
@@ -274,7 +283,7 @@ jobs:
                       text = "ВКЛЮЧИТЬ"
                       setOnClickListener {
                           active = !active
-                          text = if (active) "ВЫКЛЮЧИТЬ" else "ВКЛЮЧИТЬ"
+                          this.text = if (active) "ВЫКЛЮЧИТЬ" else "ВКЛЮЧИТЬ"
                           status.text = if (active) {
                               "Режим: включён (тест)"
                           } else {
