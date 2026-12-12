@@ -70,8 +70,8 @@ jobs:
                   applicationId 'com.wrm1ks.matreshkaautopilot'
                   minSdk 23
                   targetSdk 34
-                  versionCode 2
-                  versionName '0.2.0'
+                  versionCode 3
+                  versionName '0.2.1'
               }
 
               compileOptions {
@@ -101,7 +101,8 @@ jobs:
 
                   <activity
                       android:name=".MainActivity"
-                      android:exported="true">
+                      android:exported="true"
+                      android:launchMode="singleTop">
 
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -150,6 +151,7 @@ jobs:
 
               private val captureRequest = 501
               private lateinit var manager: MediaProjectionManager
+              private var requestInProgress = false
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -158,6 +160,23 @@ jobs:
                       Context.MEDIA_PROJECTION_SERVICE
                   ) as MediaProjectionManager
 
+                  showScreen()
+
+                  if (intent?.action == ACTION_REQUEST_CAPTURE) {
+                      requestCapture()
+                  }
+              }
+
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+
+                  if (intent.action == ACTION_REQUEST_CAPTURE) {
+                      requestCapture()
+                  }
+              }
+
+              private fun showScreen() {
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       gravity = Gravity.CENTER
@@ -173,7 +192,7 @@ jobs:
                   }
 
                   val info = TextView(this).apply {
-                      text = "Версия 0.2.0\nLive Screen Capture"
+                      text = "Версия 0.2.1\nАнализ изображения мини-карты"
                       textSize = 15f
                       gravity = Gravity.CENTER
                       setTextColor(0xFFB8C0D4.toInt())
@@ -197,20 +216,16 @@ jobs:
 
                   val capture = Button(this).apply {
                       text = "НАЧАТЬ ЗАХВАТ ЭКРАНА"
-                      setOnClickListener {
-                          requestCapture()
-                      }
+                      setOnClickListener { requestCapture() }
                   }
 
                   val stopCapture = Button(this).apply {
                       text = "ОСТАНОВИТЬ ЗАХВАТ"
                       setOnClickListener {
-                          val i = Intent(
-                              this@MainActivity,
-                              CaptureService::class.java
-                          ).setAction("STOP")
-
-                          startService(i)
+                          stopService(
+                              Intent(this@MainActivity, CaptureService::class.java)
+                          )
+                          sendCaptureState(false)
                       }
                   }
 
@@ -218,10 +233,7 @@ jobs:
                       text = "ЗАКРЫТЬ ПЛАВАЮЩЕЕ МЕНЮ"
                       setOnClickListener {
                           stopService(
-                              Intent(
-                                  this@MainActivity,
-                                  OverlayService::class.java
-                              )
+                              Intent(this@MainActivity, OverlayService::class.java)
                           )
                       }
                   }
@@ -238,7 +250,6 @@ jobs:
 
               private fun startOverlay() {
                   val i = Intent(this, OverlayService::class.java)
-
                   if (Build.VERSION.SDK_INT >= 26) {
                       startForegroundService(i)
                   } else {
@@ -247,9 +258,20 @@ jobs:
               }
 
               private fun requestCapture() {
+                  if (requestInProgress) return
+                  requestInProgress = true
+
                   startActivityForResult(
                       manager.createScreenCaptureIntent(),
                       captureRequest
+                  )
+              }
+
+              private fun sendCaptureState(enabled: Boolean) {
+                  sendBroadcast(
+                      Intent(ACTION_CAPTURE_STATE)
+                          .setPackage(packageName)
+                          .putExtra("enabled", enabled)
                   )
               }
 
@@ -267,24 +289,40 @@ jobs:
                       startOverlay()
                   }
 
-                  if (requestCode == captureRequest &&
-                      resultCode == RESULT_OK &&
-                      data != null
-                  ) {
-                      val service = Intent(
-                          this,
-                          CaptureService::class.java
-                      ).apply {
-                          putExtra("code", resultCode)
-                          putExtra("data", data)
-                      }
+                  if (requestCode == captureRequest) {
+                      requestInProgress = false
 
-                      if (Build.VERSION.SDK_INT >= 26) {
-                          startForegroundService(service)
+                      if (resultCode == RESULT_OK && data != null) {
+                          val service = Intent(
+                              this,
+                              CaptureService::class.java
+                          ).apply {
+                              putExtra("code", resultCode)
+                              putExtra("data", data)
+                          }
+
+                          try {
+                              if (Build.VERSION.SDK_INT >= 26) {
+                                  startForegroundService(service)
+                              } else {
+                                  startService(service)
+                              }
+                              sendCaptureState(true)
+                          } catch (e: Exception) {
+                              sendCaptureState(false)
+                          }
                       } else {
-                          startService(service)
+                          sendCaptureState(false)
                       }
                   }
+              }
+
+              companion object {
+                  const val ACTION_REQUEST_CAPTURE =
+                      "com.wrm1ks.matreshkaautopilot.REQUEST_CAPTURE"
+
+                  const val ACTION_CAPTURE_STATE =
+                      "com.wrm1ks.matreshkaautopilot.CAPTURE_STATE"
               }
           }
           EOF
@@ -293,7 +331,7 @@ jobs:
           package com.wrm1ks.matreshkaautopilot
 
           import android.app.*
-          import android.content.Intent
+          import android.content.*
           import android.graphics.Color
           import android.graphics.PixelFormat
           import android.os.Build
@@ -311,8 +349,20 @@ jobs:
               private lateinit var wm: WindowManager
               private var panel: LinearLayout? = null
               private lateinit var body: LinearLayout
+              private lateinit var status: TextView
+              private lateinit var toggle: Button
+              private lateinit var collapseButton: Button
+
               private var collapsed = false
               private var active = false
+              private lateinit var layoutParams: WindowManager.LayoutParams
+
+              private val stateReceiver = object : BroadcastReceiver() {
+                  override fun onReceive(context: Context?, intent: Intent?) {
+                      active = intent?.getBooleanExtra("enabled", false) ?: false
+                      updateControls()
+                  }
+              }
 
               override fun onBind(intent: Intent?): IBinder? = null
 
@@ -320,6 +370,15 @@ jobs:
                   super.onCreate()
                   startNotification()
                   wm = getSystemService(WINDOW_SERVICE) as WindowManager
+
+                  val filter = IntentFilter(MainActivity.ACTION_CAPTURE_STATE)
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      registerReceiver(stateReceiver, filter, RECEIVER_NOT_EXPORTED)
+                  } else {
+                      @Suppress("DEPRECATION")
+                      registerReceiver(stateReceiver, filter)
+                  }
+
                   showPanel()
               }
 
@@ -332,15 +391,11 @@ jobs:
                           "Autopilot overlay",
                           NotificationManager.IMPORTANCE_LOW
                       )
-
                       getSystemService(NotificationManager::class.java)
                           .createNotificationChannel(channel)
                   }
 
-                  val notification = Notification.Builder(
-                      this,
-                      id
-                  )
+                  val notification = Notification.Builder(this, id)
                       .setContentTitle("Matreshka Autopilot")
                       .setContentText("Плавающее меню активно")
                       .setSmallIcon(android.R.drawable.ic_media_play)
@@ -350,8 +405,7 @@ jobs:
                       startForeground(
                           7,
                           notification,
-                          android.content.pm.ServiceInfo
-                              .FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                          android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                       )
                   } else {
                       startForeground(7, notification)
@@ -361,56 +415,45 @@ jobs:
               private fun showPanel() {
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setPadding(12, 10, 12, 10)
+                      setPadding(10, 8, 10, 8)
                       setBackgroundColor(Color.rgb(22, 27, 39))
                   }
 
-                  val header = TextView(this).apply {
+                  val header = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+
+                  val title = TextView(this).apply {
                       text = "≡ MATRESHKA"
                       textSize = 14f
                       setTextColor(Color.WHITE)
-                      setPadding(8, 8, 8, 12)
+                      setPadding(8, 8, 8, 8)
                   }
+
+                  collapseButton = Button(this).apply {
+                      text = "−"
+                      textSize = 18f
+                      setOnClickListener { toggleCollapsed() }
+                  }
+
+                  header.addView(title)
+                  header.addView(collapseButton)
 
                   body = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                   }
 
-                  val status = TextView(this).apply {
+                  status = TextView(this).apply {
                       text = "Режим: выключен"
                       textSize = 13f
                       setTextColor(Color.LTGRAY)
                       setPadding(4, 8, 4, 8)
                   }
 
-                  val toggle = Button(this).apply {
+                  toggle = Button(this).apply {
                       text = "ВКЛЮЧИТЬ РЕЖИМ"
-                      setOnClickListener {
-                          active = !active
-                          text = if (active) {
-                              "ВЫКЛЮЧИТЬ РЕЖИМ"
-                          } else {
-                              "ВКЛЮЧИТЬ РЕЖИМ"
-                          }
-
-                          status.text = if (active) {
-                              "Режим: включён (тест)"
-                          } else {
-                              "Режим: выключен"
-                          }
-                      }
-                  }
-
-                  val collapse = Button(this).apply {
-                      text = "СВЕРНУТЬ / РАЗВЕРНУТЬ"
-                      setOnClickListener {
-                          collapsed = !collapsed
-                          body.visibility = if (collapsed) {
-                              View.GONE
-                          } else {
-                              View.VISIBLE
-                          }
-                      }
+                      setOnClickListener { toggleMode() }
                   }
 
                   val close = Button(this).apply {
@@ -420,7 +463,6 @@ jobs:
 
                   body.addView(status)
                   body.addView(toggle)
-                  body.addView(collapse)
                   body.addView(close)
 
                   root.addView(header)
@@ -433,7 +475,7 @@ jobs:
                       WindowManager.LayoutParams.TYPE_PHONE
                   }
 
-                  val lp = WindowManager.LayoutParams(
+                  layoutParams = WindowManager.LayoutParams(
                       WindowManager.LayoutParams.WRAP_CONTENT,
                       WindowManager.LayoutParams.WRAP_CONTENT,
                       type,
@@ -446,51 +488,108 @@ jobs:
                       y = 180
                   }
 
-                  header.setOnTouchListener(object : View.OnTouchListener {
+                  title.setOnTouchListener(object : View.OnTouchListener {
                       var startX = 0
                       var startY = 0
                       var touchX = 0f
                       var touchY = 0f
 
-                      override fun onTouch(
-                          v: View,
-                          event: MotionEvent
-                      ): Boolean {
+                      override fun onTouch(v: View, event: MotionEvent): Boolean {
                           when (event.action) {
                               MotionEvent.ACTION_DOWN -> {
-                                  startX = lp.x
-                                  startY = lp.y
+                                  startX = layoutParams.x
+                                  startY = layoutParams.y
                                   touchX = event.rawX
                                   touchY = event.rawY
                                   return true
                               }
 
                               MotionEvent.ACTION_MOVE -> {
-                                  lp.x = startX +
+                                  layoutParams.x = startX +
                                       (event.rawX - touchX).toInt()
-                                  lp.y = startY +
+                                  layoutParams.y = startY +
                                       (event.rawY - touchY).toInt()
 
                                   panel?.let {
-                                      wm.updateViewLayout(it, lp)
+                                      wm.updateViewLayout(it, layoutParams)
                                   }
                                   return true
                               }
                           }
-                          return true
+                          return false
                       }
                   })
 
                   panel = root
-                  wm.addView(root, lp)
+                  wm.addView(root, layoutParams)
+                  updateControls()
+              }
+
+              private fun toggleMode() {
+                  if (!active) {
+                      status.text = "Режим: ожидается разрешение Android"
+                      toggle.text = "ОЖИДАНИЕ..."
+
+                      val launch = Intent(
+                          this,
+                          MainActivity::class.java
+                      ).apply {
+                          action = MainActivity.ACTION_REQUEST_CAPTURE
+                          addFlags(
+                              Intent.FLAG_ACTIVITY_NEW_TASK or
+                                  Intent.FLAG_ACTIVITY_SINGLE_TOP
+                          )
+                      }
+
+                      try {
+                          startActivity(launch)
+                      } catch (e: Exception) {
+                          status.text = "Не удалось открыть запрос разрешения"
+                          toggle.text = "ВКЛЮЧИТЬ РЕЖИМ"
+                      }
+                  } else {
+                      stopService(
+                          Intent(this, CaptureService::class.java)
+                      )
+                      active = false
+                      updateControls()
+                  }
+              }
+
+              private fun toggleCollapsed() {
+                  collapsed = !collapsed
+                  body.visibility = if (collapsed) View.GONE else View.VISIBLE
+                  collapseButton.text = if (collapsed) "+" else "−"
+              }
+
+              private fun updateControls() {
+                  if (!::status.isInitialized || !::toggle.isInitialized) return
+
+                  status.text = if (active) {
+                      "Режим: включён • захват активен"
+                  } else {
+                      "Режим: выключен"
+                  }
+
+                  toggle.text = if (active) {
+                      "ВЫКЛЮЧИТЬ РЕЖИМ"
+                  } else {
+                      "ВКЛЮЧИТЬ РЕЖИМ"
+                  }
               }
 
               override fun onDestroy() {
+                  try {
+                      unregisterReceiver(stateReceiver)
+                  } catch (_: Exception) {
+                  }
+
                   panel?.let {
                       if (it.isAttachedToWindow) {
                           wm.removeView(it)
                       }
                   }
+
                   panel = null
                   super.onDestroy()
               }
@@ -545,16 +644,12 @@ jobs:
                       return START_NOT_STICKY
                   }
 
-                  // Android требует запустить FGS до получения MediaProjection.
                   startNotification("Подготовка захвата")
 
                   val resultCode = intent?.getIntExtra("code", 0) ?: 0
 
                   val data = if (Build.VERSION.SDK_INT >= 33) {
-                      intent?.getParcelableExtra(
-                          "data",
-                          Intent::class.java
-                      )
+                      intent?.getParcelableExtra("data", Intent::class.java)
                   } else {
                       @Suppress("DEPRECATION")
                       intent?.getParcelableExtra("data")
@@ -570,20 +665,14 @@ jobs:
                           MEDIA_PROJECTION_SERVICE
                       ) as MediaProjectionManager
 
-                      projection = manager.getMediaProjection(
-                          resultCode,
-                          data
-                      )
+                      projection = manager.getMediaProjection(resultCode, data)
 
                       val mp = projection ?: run {
                           stopSelf()
                           return START_NOT_STICKY
                       }
 
-                      thread = HandlerThread("MapCapture").also {
-                          it.start()
-                      }
-
+                      thread = HandlerThread("MapCapture").also { it.start() }
                       handler = Handler(thread!!.looper)
 
                       mp.registerCallback(
@@ -596,7 +685,6 @@ jobs:
                       )
 
                       startCapture()
-
                   } catch (e: Exception) {
                       stopSelf()
                   }
@@ -613,7 +701,6 @@ jobs:
                           "Захват экрана",
                           NotificationManager.IMPORTANCE_LOW
                       )
-
                       getSystemService(NotificationManager::class.java)
                           .createNotificationChannel(channel)
                   }
@@ -629,8 +716,7 @@ jobs:
                       startForeground(
                           10,
                           notification,
-                          android.content.pm.ServiceInfo
-                              .FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                          android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                       )
                   } else {
                       startForeground(10, notification)
@@ -638,9 +724,7 @@ jobs:
               }
 
               private fun updateNotification(message: String) {
-                  val id = "capture_channel"
-
-                  val notification = Notification.Builder(this, id)
+                  val notification = Notification.Builder(this, "capture_channel")
                       .setContentTitle("Matreshka Autopilot")
                       .setContentText(message)
                       .setSmallIcon(android.R.drawable.ic_menu_view)
@@ -671,8 +755,6 @@ jobs:
 
                           try {
                               val now = SystemClock.elapsedRealtime()
-
-                              // Не обрабатываем чаще 20 кадров/сек.
                               if (now - lastFrameTime >= 50) {
                                   lastFrameTime = now
                                   analyze(image)
@@ -705,7 +787,6 @@ jobs:
                   val w = image.width
                   val h = image.height
 
-                  // Область мини-карты: верхний левый угол.
                   val left = (w * 0.045f).toInt()
                   val right = (w * 0.20f).toInt()
                   val top = (h * 0.02f).toInt()
@@ -714,32 +795,22 @@ jobs:
                   var red = 0
                   var purple = 0
 
-                  val step = 4
+                  for (y in top until bottom step 4) {
+                      for (x in left until right step 4) {
+                          val offset = y * rowStride + x * pixelStride
 
-                  for (y in top until bottom step step) {
-                      for (x in left until right step step) {
-                          val offset =
-                              y * rowStride + x * pixelStride
-
-                          if (offset + 2 >= buffer.limit()) {
-                              continue
-                          }
+                          if (offset + 2 >= buffer.limit()) continue
 
                           val r = buffer.get(offset).toInt() and 255
                           val g = buffer.get(offset + 1).toInt() and 255
                           val b = buffer.get(offset + 2).toInt() and 255
 
-                          if (r > 145 &&
-                              r > g * 1.35 &&
-                              r > b * 1.25
-                          ) {
+                          if (r > 145 && r > g * 1.35 && r > b * 1.25) {
                               red++
                           }
 
-                          if (r > 90 &&
-                              b > 110 &&
-                              r > g * 1.15 &&
-                              b > g * 1.15
+                          if (r > 90 && b > 110 &&
+                              r > g * 1.15 && b > g * 1.15
                           ) {
                               purple++
                           }
@@ -752,9 +823,7 @@ jobs:
 
                   val now = SystemClock.elapsedRealtime()
 
-                  if (lastReport == 0L) {
-                      lastReport = now
-                  }
+                  if (lastReport == 0L) lastReport = now
 
                   if (now - lastReport >= 1000) {
                       val fps = frames * 1000 /
@@ -762,8 +831,8 @@ jobs:
 
                       updateNotification(
                           "Захват активен • $fps FPS • " +
-                          "Красный: $redPixels • " +
-                          "Фиолетовый: $purplePixels"
+                              "Красный: $redPixels • " +
+                              "Фиолетовый: $purplePixels"
                       )
 
                       frames = 0
@@ -779,9 +848,7 @@ jobs:
 
                   display?.release()
                   reader?.close()
-
                   projection?.stop()
-
                   thread?.quitSafely()
 
                   display = null
@@ -801,6 +868,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Matreshka-Autopilot-0.2.0
+          name: Matreshka-Autopilot-0.2.1
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
