@@ -70,8 +70,8 @@ jobs:
                   applicationId 'com.wrm1ks.matreshkaautopilot'
                   minSdk 23
                   targetSdk 34
-                  versionCode 3
-                  versionName '0.2.1'
+                  versionCode 4
+                  versionName '0.2.2'
               }
 
               compileOptions {
@@ -142,6 +142,8 @@ jobs:
           import android.os.Build
           import android.os.Bundle
           import android.provider.Settings
+          import android.graphics.Color
+          import android.graphics.drawable.GradientDrawable
           import android.view.Gravity
           import android.widget.Button
           import android.widget.LinearLayout
@@ -151,7 +153,11 @@ jobs:
 
               private val captureRequest = 501
               private lateinit var manager: MediaProjectionManager
-              private var requestInProgress = false
+              private lateinit var menuButton: Button
+
+              private val prefs by lazy {
+                  getSharedPreferences("autopilot_state", Context.MODE_PRIVATE)
+              }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -161,118 +167,140 @@ jobs:
                   ) as MediaProjectionManager
 
                   showScreen()
-
-                  if (intent?.action == ACTION_REQUEST_CAPTURE) {
-                      requestCapture()
-                  }
               }
 
-              override fun onNewIntent(intent: Intent) {
-                  super.onNewIntent(intent)
-                  setIntent(intent)
-
-                  if (intent.action == ACTION_REQUEST_CAPTURE) {
-                      requestCapture()
-                  }
+              override fun onResume() {
+                  super.onResume()
+                  if (::menuButton.isInitialized) refreshMenuButton()
               }
+
+              private fun dp(value: Int): Int =
+                  (value * resources.displayMetrics.density).toInt()
+
+              private fun rounded(color: Int, radiusDp: Int) =
+                  GradientDrawable().apply {
+                      setColor(color)
+                      cornerRadius = dp(radiusDp).toFloat()
+                  }
 
               private fun showScreen() {
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       gravity = Gravity.CENTER
-                      setPadding(28, 36, 28, 36)
-                      setBackgroundColor(0xFF10131B.toInt())
+                      setPadding(dp(26), dp(36), dp(26), dp(36))
+                      background = GradientDrawable(
+                          GradientDrawable.Orientation.TL_BR,
+                          intArrayOf(
+                              0xFF0B1020.toInt(),
+                              0xFF17243A.toInt()
+                          )
+                      )
+                  }
+
+                  val mark = TextView(this).apply {
+                      text = "MA"
+                      textSize = 25f
+                      gravity = Gravity.CENTER
+                      setTextColor(Color.WHITE)
+                      background = rounded(0xFF2878F0.toInt(), 22)
+                      setPadding(dp(18), dp(12), dp(18), dp(12))
                   }
 
                   val title = TextView(this).apply {
-                      text = "MATRESHKA AUTOPILOT"
-                      textSize = 23f
+                      text = "MATRESHKA\nAUTOPILOT"
+                      textSize = 25f
                       gravity = Gravity.CENTER
-                      setTextColor(0xFFFFFFFF.toInt())
+                      setTextColor(Color.WHITE)
+                      setPadding(0, dp(22), 0, dp(8))
                   }
 
-                  val info = TextView(this).apply {
-                      text = "Версия 0.2.1\nАнализ изображения мини-карты"
+                  val subtitle = TextView(this).apply {
+                      text = "Плавающее меню и анализ мини-карты"
+                      textSize = 14f
+                      gravity = Gravity.CENTER
+                      setTextColor(0xFFAFBED6.toInt())
+                      setPadding(0, 0, 0, dp(28))
+                  }
+
+                  menuButton = Button(this).apply {
                       textSize = 15f
+                      isAllCaps = false
+                      setTextColor(Color.WHITE)
+                      background = rounded(0xFF2878F0.toInt(), 14)
+                      setPadding(dp(18), dp(8), dp(18), dp(8))
+                      setOnClickListener { toggleMenu() }
+                  }
+
+                  val version = TextView(this).apply {
+                      text = "VERSION 0.2.2"
+                      textSize = 11f
                       gravity = Gravity.CENTER
-                      setTextColor(0xFFB8C0D4.toInt())
-                      setPadding(0, 20, 0, 24)
+                      setTextColor(0xFF71829E.toInt())
+                      setPadding(0, dp(30), 0, 0)
                   }
 
-                  val overlay = Button(this).apply {
-                      text = "ВКЛЮЧИТЬ ПЛАВАЮЩЕЕ МЕНЮ"
-                      setOnClickListener {
-                          if (Settings.canDrawOverlays(this@MainActivity)) {
-                              startOverlay()
-                          } else {
-                              val i = Intent(
-                                  Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                  Uri.parse("package:$packageName")
-                              )
-                              startActivityForResult(i, 502)
-                          }
-                      }
-                  }
-
-                  val capture = Button(this).apply {
-                      text = "НАЧАТЬ ЗАХВАТ ЭКРАНА"
-                      setOnClickListener { requestCapture() }
-                  }
-
-                  val stopCapture = Button(this).apply {
-                      text = "ОСТАНОВИТЬ ЗАХВАТ"
-                      setOnClickListener {
-                          stopService(
-                              Intent(this@MainActivity, CaptureService::class.java)
-                          )
-                          sendCaptureState(false)
-                      }
-                  }
-
-                  val closeOverlay = Button(this).apply {
-                      text = "ЗАКРЫТЬ ПЛАВАЮЩЕЕ МЕНЮ"
-                      setOnClickListener {
-                          stopService(
-                              Intent(this@MainActivity, OverlayService::class.java)
-                          )
-                      }
-                  }
-
+                  root.addView(mark)
                   root.addView(title)
-                  root.addView(info)
-                  root.addView(overlay)
-                  root.addView(capture)
-                  root.addView(stopCapture)
-                  root.addView(closeOverlay)
+                  root.addView(subtitle)
 
+                  root.addView(
+                      menuButton,
+                      LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT,
+                          dp(54)
+                      )
+                  )
+
+                  root.addView(version)
                   setContentView(root)
+                  refreshMenuButton()
+              }
+
+              private fun toggleMenu() {
+                  val visible = prefs.getBoolean("menu_visible", false)
+
+                  if (visible) {
+                      stopService(Intent(this, OverlayService::class.java))
+                      prefs.edit().putBoolean("menu_visible", false).apply()
+                      refreshMenuButton()
+                  } else if (Settings.canDrawOverlays(this)) {
+                      startOverlay()
+                  } else {
+                      val permissionIntent = Intent(
+                          Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                          Uri.parse("package:$packageName")
+                      )
+                      startActivityForResult(permissionIntent, 502)
+                  }
+              }
+
+              private fun refreshMenuButton() {
+                  val visible = prefs.getBoolean("menu_visible", false)
+
+                  menuButton.text = if (visible) {
+                      "ВЫКЛЮЧИТЬ МЕНЮ"
+                  } else {
+                      "ВКЛЮЧИТЬ МЕНЮ"
+                  }
+
+                  menuButton.background = rounded(
+                      if (visible) 0xFFDF5265.toInt()
+                      else 0xFF2878F0.toInt(),
+                      14
+                  )
               }
 
               private fun startOverlay() {
-                  val i = Intent(this, OverlayService::class.java)
+                  val serviceIntent = Intent(this, OverlayService::class.java)
+
                   if (Build.VERSION.SDK_INT >= 26) {
-                      startForegroundService(i)
+                      startForegroundService(serviceIntent)
                   } else {
-                      startService(i)
+                      startService(serviceIntent)
                   }
-              }
 
-              private fun requestCapture() {
-                  if (requestInProgress) return
-                  requestInProgress = true
-
-                  startActivityForResult(
-                      manager.createScreenCaptureIntent(),
-                      captureRequest
-                  )
-              }
-
-              private fun sendCaptureState(enabled: Boolean) {
-                  sendBroadcast(
-                      Intent(ACTION_CAPTURE_STATE)
-                          .setPackage(packageName)
-                          .putExtra("enabled", enabled)
-                  )
+                  prefs.edit().putBoolean("menu_visible", true).apply()
+                  refreshMenuButton()
               }
 
               @Deprecated("Deprecated Android callback")
@@ -283,38 +311,42 @@ jobs:
               ) {
                   super.onActivityResult(requestCode, resultCode, data)
 
-                  if (requestCode == 502 &&
-                      Settings.canDrawOverlays(this)
-                  ) {
+                  if (requestCode == 502 && Settings.canDrawOverlays(this)) {
                       startOverlay()
                   }
 
-                  if (requestCode == captureRequest) {
-                      requestInProgress = false
+                  if (requestCode == captureRequest &&
+                      resultCode == RESULT_OK && data != null
+                  ) {
+                      val service = Intent(
+                          this,
+                          CaptureService::class.java
+                      ).apply {
+                          putExtra("code", resultCode)
+                          putExtra("data", data)
+                      }
 
-                      if (resultCode == RESULT_OK && data != null) {
-                          val service = Intent(
-                              this,
-                              CaptureService::class.java
-                          ).apply {
-                              putExtra("code", resultCode)
-                              putExtra("data", data)
+                      try {
+                          if (Build.VERSION.SDK_INT >= 26) {
+                              startForegroundService(service)
+                          } else {
+                              startService(service)
                           }
-
-                          try {
-                              if (Build.VERSION.SDK_INT >= 26) {
-                                  startForegroundService(service)
-                              } else {
-                                  startService(service)
-                              }
-                              sendCaptureState(true)
-                          } catch (e: Exception) {
-                              sendCaptureState(false)
-                          }
-                      } else {
+                          sendCaptureState(true)
+                      } catch (_: Exception) {
                           sendCaptureState(false)
                       }
+                  } else if (requestCode == captureRequest) {
+                      sendCaptureState(false)
                   }
+              }
+
+              private fun sendCaptureState(enabled: Boolean) {
+                  sendBroadcast(
+                      Intent(ACTION_CAPTURE_STATE)
+                          .setPackage(packageName)
+                          .putExtra("enabled", enabled)
+                  )
               }
 
               companion object {
@@ -334,6 +366,7 @@ jobs:
           import android.content.*
           import android.graphics.Color
           import android.graphics.PixelFormat
+          import android.graphics.drawable.GradientDrawable
           import android.os.Build
           import android.os.IBinder
           import android.view.Gravity
@@ -357,6 +390,10 @@ jobs:
               private var active = false
               private lateinit var layoutParams: WindowManager.LayoutParams
 
+              private val prefs by lazy {
+                  getSharedPreferences("autopilot_state", Context.MODE_PRIVATE)
+              }
+
               private val stateReceiver = object : BroadcastReceiver() {
                   override fun onReceive(context: Context?, intent: Intent?) {
                       active = intent?.getBooleanExtra("enabled", false) ?: false
@@ -369,11 +406,18 @@ jobs:
               override fun onCreate() {
                   super.onCreate()
                   startNotification()
+
                   wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  prefs.edit().putBoolean("menu_visible", true).apply()
 
                   val filter = IntentFilter(MainActivity.ACTION_CAPTURE_STATE)
+
                   if (Build.VERSION.SDK_INT >= 33) {
-                      registerReceiver(stateReceiver, filter, RECEIVER_NOT_EXPORTED)
+                      registerReceiver(
+                          stateReceiver,
+                          filter,
+                          RECEIVER_NOT_EXPORTED
+                      )
                   } else {
                       @Suppress("DEPRECATION")
                       registerReceiver(stateReceiver, filter)
@@ -381,6 +425,20 @@ jobs:
 
                   showPanel()
               }
+
+              private fun dp(value: Int): Int =
+                  (value * resources.displayMetrics.density).toInt()
+
+              private fun shape(
+                  color: Int,
+                  radius: Int,
+                  stroke: Int = 0
+              ): GradientDrawable =
+                  GradientDrawable().apply {
+                      setColor(color)
+                      cornerRadius = dp(radius).toFloat()
+                      if (stroke != 0) setStroke(dp(1), stroke)
+                  }
 
               private fun startNotification() {
                   val id = "autopilot_overlay"
@@ -391,6 +449,7 @@ jobs:
                           "Autopilot overlay",
                           NotificationManager.IMPORTANCE_LOW
                       )
+
                       getSystemService(NotificationManager::class.java)
                           .createNotificationChannel(channel)
                   }
@@ -415,8 +474,13 @@ jobs:
               private fun showPanel() {
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setPadding(10, 8, 10, 8)
-                      setBackgroundColor(Color.rgb(22, 27, 39))
+                      setPadding(dp(12), dp(10), dp(12), dp(12))
+                      background = shape(
+                          0xF0151D2D.toInt(),
+                          19,
+                          0xFF344A6A.toInt()
+                      )
+                      elevation = dp(12).toFloat()
                   }
 
                   val header = LinearLayout(this).apply {
@@ -425,45 +489,78 @@ jobs:
                   }
 
                   val title = TextView(this).apply {
-                      text = "≡ MATRESHKA"
+                      text = "≡  MATRESHKA"
                       textSize = 14f
                       setTextColor(Color.WHITE)
-                      setPadding(8, 8, 8, 8)
+                      setPadding(dp(7), dp(9), dp(12), dp(9))
                   }
 
                   collapseButton = Button(this).apply {
                       text = "−"
-                      textSize = 18f
+                      textSize = 19f
+                      isAllCaps = false
+                      setTextColor(Color.WHITE)
+                      background = shape(0xFF293B57.toInt(), 11)
+                      minWidth = dp(42)
+                      minHeight = dp(38)
                       setOnClickListener { toggleCollapsed() }
                   }
 
-                  header.addView(title)
+                  header.addView(
+                      title,
+                      LinearLayout.LayoutParams(0, dp(42), 1f)
+                  )
                   header.addView(collapseButton)
 
                   body = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
+                      setPadding(0, dp(7), 0, 0)
                   }
 
                   status = TextView(this).apply {
-                      text = "Режим: выключен"
+                      text = "●  Режим выключен"
                       textSize = 13f
-                      setTextColor(Color.LTGRAY)
-                      setPadding(4, 8, 4, 8)
+                      setTextColor(0xFFB6C5DA.toInt())
+                      setPadding(dp(5), dp(8), dp(5), dp(12))
                   }
 
                   toggle = Button(this).apply {
-                      text = "ВКЛЮЧИТЬ РЕЖИМ"
+                      textSize = 13f
+                      isAllCaps = false
+                      setTextColor(Color.WHITE)
+                      background = shape(0xFF2878F0.toInt(), 12)
+                      minHeight = dp(46)
                       setOnClickListener { toggleMode() }
                   }
 
                   val close = Button(this).apply {
-                      text = "ЗАКРЫТЬ МЕНЮ"
+                      text = "Выключить меню"
+                      textSize = 12f
+                      isAllCaps = false
+                      setTextColor(0xFFFFAAB4.toInt())
+                      background = shape(0xFF382633.toInt(), 12)
+                      minHeight = dp(40)
                       setOnClickListener { stopSelf() }
                   }
 
                   body.addView(status)
-                  body.addView(toggle)
-                  body.addView(close)
+
+                  body.addView(
+                      toggle,
+                      LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT,
+                          dp(46)
+                      )
+                  )
+
+                  val closeParams = LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.MATCH_PARENT,
+                      dp(40)
+                  ).apply {
+                      topMargin = dp(7)
+                  }
+
+                  body.addView(close, closeParams)
 
                   root.addView(header)
                   root.addView(body)
@@ -484,17 +581,20 @@ jobs:
                       PixelFormat.TRANSLUCENT
                   ).apply {
                       gravity = Gravity.TOP or Gravity.START
-                      x = 24
-                      y = 180
+                      x = dp(18)
+                      y = dp(150)
                   }
 
                   title.setOnTouchListener(object : View.OnTouchListener {
-                      var startX = 0
-                      var startY = 0
-                      var touchX = 0f
-                      var touchY = 0f
+                      private var startX = 0
+                      private var startY = 0
+                      private var touchX = 0f
+                      private var touchY = 0f
 
-                      override fun onTouch(v: View, event: MotionEvent): Boolean {
+                      override fun onTouch(
+                          v: View,
+                          event: MotionEvent
+                      ): Boolean {
                           when (event.action) {
                               MotionEvent.ACTION_DOWN -> {
                                   startX = layoutParams.x
@@ -527,7 +627,7 @@ jobs:
 
               private fun toggleMode() {
                   if (!active) {
-                      status.text = "Режим: ожидается разрешение Android"
+                      status.text = "●  Ожидается разрешение Android"
                       toggle.text = "ОЖИДАНИЕ..."
 
                       val launch = Intent(
@@ -543,9 +643,9 @@ jobs:
 
                       try {
                           startActivity(launch)
-                      } catch (e: Exception) {
+                      } catch (_: Exception) {
                           status.text = "Не удалось открыть запрос разрешения"
-                          toggle.text = "ВКЛЮЧИТЬ РЕЖИМ"
+                          toggle.text = "Включить анализ"
                       }
                   } else {
                       stopService(
@@ -566,19 +666,32 @@ jobs:
                   if (!::status.isInitialized || !::toggle.isInitialized) return
 
                   status.text = if (active) {
-                      "Режим: включён • захват активен"
+                      "●  Захват экрана активен"
                   } else {
-                      "Режим: выключен"
+                      "●  Режим выключен"
                   }
 
+                  status.setTextColor(
+                      if (active) 0xFF65D6A3.toInt()
+                      else 0xFFB6C5DA.toInt()
+                  )
+
                   toggle.text = if (active) {
-                      "ВЫКЛЮЧИТЬ РЕЖИМ"
+                      "Выключить анализ"
                   } else {
-                      "ВКЛЮЧИТЬ РЕЖИМ"
+                      "Включить анализ"
                   }
+
+                  toggle.background = shape(
+                      if (active) 0xFFB94459.toInt()
+                      else 0xFF2878F0.toInt(),
+                      12
+                  )
               }
 
               override fun onDestroy() {
+                  prefs.edit().putBoolean("menu_visible", false).apply()
+
                   try {
                       unregisterReceiver(stateReceiver)
                   } catch (_: Exception) {
@@ -685,7 +798,7 @@ jobs:
                       )
 
                       startCapture()
-                  } catch (e: Exception) {
+                  } catch (_: Exception) {
                       stopSelf()
                   }
 
@@ -701,6 +814,7 @@ jobs:
                           "Захват экрана",
                           NotificationManager.IMPORTANCE_LOW
                       )
+
                       getSystemService(NotificationManager::class.java)
                           .createNotificationChannel(channel)
                   }
@@ -755,6 +869,7 @@ jobs:
 
                           try {
                               val now = SystemClock.elapsedRealtime()
+
                               if (now - lastFrameTime >= 50) {
                                   lastFrameTime = now
                                   analyze(image)
@@ -831,8 +946,8 @@ jobs:
 
                       updateNotification(
                           "Захват активен • $fps FPS • " +
-                              "Красный: $redPixels • " +
-                              "Фиолетовый: $purplePixels"
+                          "Красный: $redPixels • " +
+                          "Фиолетовый: $purplePixels"
                       )
 
                       frames = 0
@@ -868,6 +983,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Matreshka-Autopilot-0.2.1
+          name: Matreshka-Autopilot-0.2.2
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
