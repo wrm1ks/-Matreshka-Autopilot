@@ -167,6 +167,30 @@ jobs:
                   ) as MediaProjectionManager
 
                   showScreen()
+
+                  if (intent?.action == ACTION_REQUEST_CAPTURE) {
+                      requestScreenCapture()
+                  }
+              }
+
+              override fun onNewIntent(intent: Intent?) {
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+
+                  if (intent?.action == ACTION_REQUEST_CAPTURE) {
+                      requestScreenCapture()
+                  }
+              }
+
+              private fun requestScreenCapture() {
+                  try {
+                      startActivityForResult(
+                          manager.createScreenCaptureIntent(),
+                          captureRequest
+                      )
+                  } catch (_: Exception) {
+                      sendCaptureState(false)
+                  }
               }
 
               override fun onResume() {
@@ -242,7 +266,6 @@ jobs:
                   root.addView(mark)
                   root.addView(title)
                   root.addView(subtitle)
-
                   root.addView(
                       menuButton,
                       LinearLayout.LayoutParams(
@@ -250,8 +273,8 @@ jobs:
                           dp(54)
                       )
                   )
-
                   root.addView(version)
+
                   setContentView(root)
                   refreshMenuButton()
               }
@@ -318,10 +341,7 @@ jobs:
                   if (requestCode == captureRequest &&
                       resultCode == RESULT_OK && data != null
                   ) {
-                      val service = Intent(
-                          this,
-                          CaptureService::class.java
-                      ).apply {
+                      val service = Intent(this, CaptureService::class.java).apply {
                           putExtra("code", resultCode)
                           putExtra("data", data)
                       }
@@ -332,7 +352,6 @@ jobs:
                           } else {
                               startService(service)
                           }
-                          sendCaptureState(true)
                       } catch (_: Exception) {
                           sendCaptureState(false)
                       }
@@ -747,15 +766,7 @@ jobs:
                   flags: Int,
                   startId: Int
               ): Int {
-
-                  if (intent?.action == "STOP") {
-                      stopSelf()
-                      return START_NOT_STICKY
-                  }
-
-                  if (projection != null) {
-                      return START_NOT_STICKY
-                  }
+                  if (projection != null) return START_NOT_STICKY
 
                   startNotification("Подготовка захвата")
 
@@ -769,6 +780,7 @@ jobs:
                   }
 
                   if (data == null) {
+                      sendCaptureState(false)
                       stopSelf()
                       return START_NOT_STICKY
                   }
@@ -781,6 +793,7 @@ jobs:
                       projection = manager.getMediaProjection(resultCode, data)
 
                       val mp = projection ?: run {
+                          sendCaptureState(false)
                           stopSelf()
                           return START_NOT_STICKY
                       }
@@ -791,6 +804,7 @@ jobs:
                       mp.registerCallback(
                           object : MediaProjection.Callback() {
                               override fun onStop() {
+                                  sendCaptureState(false)
                                   stopSelf()
                               }
                           },
@@ -798,11 +812,21 @@ jobs:
                       )
 
                       startCapture()
+
                   } catch (_: Exception) {
+                      sendCaptureState(false)
                       stopSelf()
                   }
 
                   return START_NOT_STICKY
+              }
+
+              private fun sendCaptureState(enabled: Boolean) {
+                  sendBroadcast(
+                      Intent(MainActivity.ACTION_CAPTURE_STATE)
+                          .setPackage(packageName)
+                          .putExtra("enabled", enabled)
+                  )
               }
 
               private fun startNotification(message: String) {
@@ -891,6 +915,14 @@ jobs:
                       null,
                       handler
                   )
+
+                  if (display != null) {
+                      sendCaptureState(true)
+                      updateNotification("Захват экрана активен")
+                  } else {
+                      sendCaptureState(false)
+                      stopSelf()
+                  }
               }
 
               private fun analyze(image: Image) {
@@ -956,21 +988,20 @@ jobs:
               }
 
               override fun onDestroy() {
-                  if (!stopped.compareAndSet(false, true)) {
-                      super.onDestroy()
-                      return
+                  if (stopped.compareAndSet(false, true)) {
+                      sendCaptureState(false)
+
+                      display?.release()
+                      reader?.close()
+                      projection?.stop()
+                      thread?.quitSafely()
+
+                      display = null
+                      reader = null
+                      projection = null
+                      thread = null
+                      handler = null
                   }
-
-                  display?.release()
-                  reader?.close()
-                  projection?.stop()
-                  thread?.quitSafely()
-
-                  display = null
-                  reader = null
-                  projection = null
-                  thread = null
-                  handler = null
 
                   super.onDestroy()
               }
