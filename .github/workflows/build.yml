@@ -23,6 +23,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p app/src/main/java/com/wrm1ks/matreshkaautopilot
+          mkdir -p app/src/main/res/values
 
           cat > settings.gradle <<'EOF'
           pluginManagement {
@@ -70,8 +71,8 @@ jobs:
                   applicationId 'com.wrm1ks.matreshkaautopilot'
                   minSdk 23
                   targetSdk 34
-                  versionCode 4
-                  versionName '0.2.2'
+                  versionCode 5
+                  versionName '0.2.3'
               }
 
               compileOptions {
@@ -83,6 +84,19 @@ jobs:
                   jvmTarget = '17'
               }
           }
+          EOF
+
+          cat > app/src/main/res/values/styles.xml <<'EOF'
+          <resources>
+              <style name="TransparentCaptureTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+                  <item name="android:windowIsTranslucent">true</item>
+                  <item name="android:windowBackground">@android:color/transparent</item>
+                  <item name="android:windowNoTitle">true</item>
+                  <item name="android:backgroundDimEnabled">false</item>
+                  <item name="android:windowActionModeOverlay">true</item>
+                  <item name="android:colorAccent">#2878F0</item>
+              </style>
+          </resources>
           EOF
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
@@ -111,6 +125,13 @@ jobs:
 
                   </activity>
 
+                  <activity
+                      android:name=".CaptureRequestActivity"
+                      android:exported="false"
+                      android:theme="@style/TransparentCaptureTheme"
+                      android:excludeFromRecents="true"
+                      android:launchMode="singleTop" />
+
                   <service
                       android:name=".OverlayService"
                       android:exported="false"
@@ -137,7 +158,6 @@ jobs:
           import android.app.Activity
           import android.content.Context
           import android.content.Intent
-          import android.media.projection.MediaProjectionManager
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
@@ -151,8 +171,6 @@ jobs:
 
           class MainActivity : Activity() {
 
-              private val captureRequest = 501
-              private lateinit var manager: MediaProjectionManager
               private lateinit var menuButton: Button
 
               private val prefs by lazy {
@@ -161,36 +179,7 @@ jobs:
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-
-                  manager = getSystemService(
-                      Context.MEDIA_PROJECTION_SERVICE
-                  ) as MediaProjectionManager
-
                   showScreen()
-
-                  if (intent?.action == ACTION_REQUEST_CAPTURE) {
-                      requestScreenCapture()
-                  }
-              }
-
-              override fun onNewIntent(intent: Intent?) {
-                  super.onNewIntent(intent)
-                  setIntent(intent)
-
-                  if (intent?.action == ACTION_REQUEST_CAPTURE) {
-                      requestScreenCapture()
-                  }
-              }
-
-              private fun requestScreenCapture() {
-                  try {
-                      startActivityForResult(
-                          manager.createScreenCaptureIntent(),
-                          captureRequest
-                      )
-                  } catch (_: Exception) {
-                      sendCaptureState(false)
-                  }
               }
 
               override fun onResume() {
@@ -256,7 +245,7 @@ jobs:
                   }
 
                   val version = TextView(this).apply {
-                      text = "VERSION 0.2.2"
+                      text = "VERSION 0.2.3"
                       textSize = 11f
                       gravity = Gravity.CENTER
                       setTextColor(0xFF71829E.toInt())
@@ -337,11 +326,62 @@ jobs:
                   if (requestCode == 502 && Settings.canDrawOverlays(this)) {
                       startOverlay()
                   }
+              }
 
-                  if (requestCode == captureRequest &&
-                      resultCode == RESULT_OK && data != null
-                  ) {
-                      val service = Intent(this, CaptureService::class.java).apply {
+              companion object {
+                  const val ACTION_CAPTURE_STATE =
+                      "com.wrm1ks.matreshkaautopilot.CAPTURE_STATE"
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/wrm1ks/matreshkaautopilot/CaptureRequestActivity.kt <<'EOF'
+          package com.wrm1ks.matreshkaautopilot
+
+          import android.app.Activity
+          import android.content.Context
+          import android.content.Intent
+          import android.media.projection.MediaProjectionManager
+          import android.os.Build
+          import android.os.Bundle
+
+          class CaptureRequestActivity : Activity() {
+
+              private val captureRequest = 501
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  val manager = getSystemService(
+                      Context.MEDIA_PROJECTION_SERVICE
+                  ) as MediaProjectionManager
+
+                  try {
+                      startActivityForResult(
+                          manager.createScreenCaptureIntent(),
+                          captureRequest
+                      )
+                  } catch (_: Exception) {
+                      sendState(false)
+                      finish()
+                  }
+              }
+
+              @Deprecated("Deprecated Android callback")
+              override fun onActivityResult(
+                  requestCode: Int,
+                  resultCode: Int,
+                  data: Intent?
+              ) {
+                  super.onActivityResult(requestCode, resultCode, data)
+
+                  if (requestCode != captureRequest) return
+
+                  if (resultCode == RESULT_OK && data != null) {
+                      val service = Intent(
+                          this,
+                          CaptureService::class.java
+                      ).apply {
                           putExtra("code", resultCode)
                           putExtra("data", data)
                       }
@@ -353,27 +393,21 @@ jobs:
                               startService(service)
                           }
                       } catch (_: Exception) {
-                          sendCaptureState(false)
+                          sendState(false)
                       }
-                  } else if (requestCode == captureRequest) {
-                      sendCaptureState(false)
+                  } else {
+                      sendState(false)
                   }
+
+                  finish()
               }
 
-              private fun sendCaptureState(enabled: Boolean) {
+              private fun sendState(enabled: Boolean) {
                   sendBroadcast(
-                      Intent(ACTION_CAPTURE_STATE)
+                      Intent(MainActivity.ACTION_CAPTURE_STATE)
                           .setPackage(packageName)
                           .putExtra("enabled", enabled)
                   )
-              }
-
-              companion object {
-                  const val ACTION_REQUEST_CAPTURE =
-                      "com.wrm1ks.matreshkaautopilot.REQUEST_CAPTURE"
-
-                  const val ACTION_CAPTURE_STATE =
-                      "com.wrm1ks.matreshkaautopilot.CAPTURE_STATE"
               }
           }
           EOF
@@ -651,13 +685,9 @@ jobs:
 
                       val launch = Intent(
                           this,
-                          MainActivity::class.java
+                          CaptureRequestActivity::class.java
                       ).apply {
-                          action = MainActivity.ACTION_REQUEST_CAPTURE
-                          addFlags(
-                              Intent.FLAG_ACTIVITY_NEW_TASK or
-                                  Intent.FLAG_ACTIVITY_SINGLE_TOP
-                          )
+                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                       }
 
                       try {
@@ -1014,6 +1044,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Matreshka-Autopilot-0.2.2
+          name: Matreshka-Autopilot-0.2.3
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
